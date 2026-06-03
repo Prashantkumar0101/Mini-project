@@ -1,0 +1,523 @@
+from ursina import *
+from random import choice, uniform
+import os
+
+app = Ursina(borderless=False, fullscreen=False, background_color=color.black)
+
+application.paused = True # Start the game in a paused state
+
+# --- 1. SOUND EFFECTS LOAD KARNA ---
+try:
+    key_press_sound = Audio('sounds/key_press.wav', loop=False, autoplay=False)
+    word_complete_sound = Audio('sounds/word_complete.wav', loop=False, autoplay=False)
+    game_over_sound = Audio('sounds/game_over.wav', loop=False, autoplay=False)
+    button_click_sound = Audio('sounds/button_click.wav', loop=False, autoplay=False)
+except:
+    print("Warning: Sound files not found. Game will run without sound.")
+    key_press_sound = Audio(None)
+    word_complete_sound = Audio(None)
+    game_over_sound = Audio(None)
+    button_click_sound = Audio(None)
+# --- End of Sound ---
+
+
+# --- Word Banks ---
+BEGINNER_BANK = ['cat', 'dog', 'sun', 'run', 'eat', 'fly', 'key', 'box', 'cup', 'hat', 'pen', 'map', 'see', 'big', 'red', 'one']
+INTERMEDIATE_BANK = ['apple', 'rocket', 'python', 'game', 'space', 'meteor', 'code', 'type', 'keyboard', 'asteroid', 'world', 'hello', 'mouse', 'level']
+EXPERIENCED_BANK = ['javascript', 'algorithm', 'function', 'variable', 'debugging', 'exception', 'polymorphism', 'inheritance', 'scaffolding', 'repository', 'constructor', 'development', 'asynchronous']
+
+# --- Practice Drills (Learn to Type ke liye) ---
+PRACTICE_DRILLS = [
+    'asdf', 'jkl;', 'asdf jkl;', 'asdf jkl; asdf jkl;',
+    'f j f j', 'd k d k', 's l s l', 'a ; a ;',
+    'the quick brown fox jumps over the lazy dog'
+]
+
+# --- Game State Manager ---
+game_mode = 'menu' # Can be 'menu', 'game', or 'practice'
+practice_input_locked = False 
+current_difficulty = '' 
+
+# Game state
+word_bank = []
+falling_words = []
+recent_words = []
+max_recent = 5
+typed_word = ''
+score = 0
+level = 1
+words_typed = 0
+next_spawn_time = 0
+
+# --- WPM aur Accuracy ke liye variables ---
+start_time = 0
+total_key_presses = 0
+total_mistakes = 0
+
+# Difficulty-controlled variables
+words_per_level = 5
+base_speed = 0.08
+max_active_words = 3
+spawn_interval = 1.0 
+
+# UI
+score_text = Text(text=f'Score: {score}', position=(-0.85, 0.45), scale=2, color=color.cyan)
+level_text = Text(text=f'Level: {level}', position=(0.6, 0.45), scale=2, color=color.green)
+typed_text = Text(text='', position=(-0.85, -0.45), scale=2, color=color.white)
+
+# --- WPM aur Accuracy ke liye UI ---
+wpm_text = Text(text='WPM: 0', position=(-0.3, -0.45), scale=2, color=color.yellow, origin=(0,0))
+accuracy_text = Text(text='Acc: 100%', position=(0.3, -0.45), scale=2, color=color.yellow, origin=(0,0))
+wpm_text.enabled = False
+accuracy_text.enabled = False
+
+game_over_ui = []
+menu_ui = []
+practice_ui = [] 
+upgrade_ui = [] 
+current_drill_index = 0
+
+# --- Menu and Mode Functions ---
+
+def create_main_menu():
+    '''Creates the initial mode selection screen.'''
+    global game_mode
+    game_mode = 'menu'
+    
+    title = Text(text='Typing Game', scale=3, position=(0, 0.4), origin=(0,0), color=color.cyan)
+    
+    learn_btn = Button(text='Learn to Type', scale=(0.35, 0.1), position=(0, 0.25), color=color.black,
+                         highlight_color=color.black.tint(0.2), click_sound=button_click_sound)
+    beginner_btn = Button(text='Beginner (Game)', scale=(0.35, 0.1), position=(0, 0.1), color=color.black,
+                           highlight_color=color.black.tint(0.2), click_sound=button_click_sound)
+    intermediate_btn = Button(text='Intermediate (Game)', scale=(0.35, 0.1), position=(0, -0.05), color=color.black,
+                               highlight_color=color.black.tint(0.2), click_sound=button_click_sound)
+    experienced_btn = Button(text='Experienced (Game)', scale=(0.35, 0.1), position=(0, -0.2), color=color.black,
+                              highlight_color=color.black.tint(0.2), click_sound=button_click_sound)
+
+    title.fade_in(duration=0.5)
+    learn_btn.fade_in(duration=0.5, delay=0.1)
+    beginner_btn.fade_in(duration=0.5, delay=0.2)
+    intermediate_btn.fade_in(duration=0.5, delay=0.3)
+    experienced_btn.fade_in(duration=0.5, delay=0.4)
+    
+    title.ignore_paused = True
+    learn_btn.ignore_paused = True 
+    beginner_btn.ignore_paused = True
+    intermediate_btn.ignore_paused = True
+    experienced_btn.ignore_paused = True
+
+    learn_btn.on_click = start_practice_mode 
+    beginner_btn.on_click = lambda: start_game('beginner') 
+    intermediate_btn.on_click = lambda: start_game('intermediate') 
+    experienced_btn.on_click = lambda: start_game('experienced') 
+
+    menu_ui.extend([title, learn_btn, beginner_btn, intermediate_btn, experienced_btn])
+
+def start_game(difficulty):
+    '''Falling words game shuru karta hai.'''
+    global base_speed, max_active_words, words_per_level, spawn_interval, word_bank
+    global next_spawn_time, game_mode, current_difficulty, start_time, total_key_presses, total_mistakes
+
+    game_mode = 'game' 
+    current_difficulty = difficulty 
+
+    score_text.enabled = True
+    level_text.enabled = True
+    typed_text.enabled = True
+    
+    # WPM/Acc UI ko enable aur reset karo (sirf game mode ke liye)
+    wpm_text.enabled = True
+    accuracy_text.enabled = True
+    wpm_text.text = 'WPM: 0'
+    accuracy_text.text = 'Acc: 100%'
+    start_time = time.time()
+    total_key_presses = 0
+    total_mistakes = 0
+
+    if difficulty == 'beginner':
+        base_speed = 0.06
+        max_active_words = 3
+        words_per_level = 3
+        spawn_interval = 2.0
+        word_bank = BEGINNER_BANK.copy()
+
+    elif difficulty == 'intermediate':
+        base_speed = 0.08
+        max_active_words = 4
+        words_per_level = 5
+        spawn_interval = 1.2
+        word_bank = INTERMEDIATE_BANK.copy()
+
+    elif difficulty == 'experienced':
+        base_speed = 0.1
+        max_active_words = 5
+        words_per_level = 7
+        spawn_interval = 0.8
+        word_bank = EXPERIENCED_BANK.copy()
+
+    for item in menu_ui:
+        destroy(item)
+    menu_ui.clear()
+
+    next_spawn_time = time.time() + spawn_interval 
+    application.paused = False 
+
+# --- YAHAN BADLAV KIYA HAI ---
+def start_practice_mode():
+    '''(Learn to Type) 'Learn to Type' practice screen set karta hai.'''
+    global game_mode, current_drill_index, typed_word
+    game_mode = 'practice'
+    current_drill_index = 0
+    typed_word = ''
+    
+    for item in menu_ui:
+        destroy(item)
+    menu_ui.clear()
+
+    # Game UI ko chhupa do
+    score_text.enabled = False
+    level_text.enabled = False
+    typed_text.enabled = False 
+    
+    # WPM aur Accuracy UI ko YAHAN ENABLE NAHI KIYA
+    
+    target_text = Text(text='', scale=2.5, position=(0, 0.4), origin=(0,0), color=color.white) 
+    target_text.ignore_paused = True
+    
+    practice_input_text = Text(text='', scale=2.5, position=(0, 0.25), origin=(0,0), color=color.white) 
+    practice_input_text.ignore_paused = True
+
+    instructions = Text(text='Type the text. Press Enter to clear.', scale=1.5, position=(0, -0.45), origin=(0,0), color=color.gray)
+    instructions.ignore_paused = True
+    
+    back_button = Button(text='Main Menu', scale=(0.25, 0.08), position=(-0.7, -0.45), color=color.red,
+                          highlight_color=color.red.tint(0.2), click_sound=button_click_sound)
+    back_button.ignore_paused = True
+    back_button.on_click = go_to_main_menu
+    
+    practice_ui.extend([target_text, instructions, back_button, practice_input_text])
+
+    if os.path.exists('keyboard_layout.png'):
+        keyboard_image = Entity(
+            model='quad',
+            texture='keyboard_layout.png', 
+            scale=(1.2, 0.45),  
+            position=(0, -0.15), 
+            parent=camera.ui
+        )
+        keyboard_image.ignore_paused = True
+        practice_ui.append(keyboard_image)
+    else:
+        print("Warning: keyboard_layout.png not found. Keyboard image will not be shown.")
+    
+    application.paused = False 
+    show_next_drill()
+# --- BADLAV KHATAM ---
+
+
+def show_next_drill():
+    '''Agle drill ko PRACTICE_DRILLS list se load karta hai.'''
+    global current_drill_index, typed_word, practice_input_locked
+    
+    if current_drill_index >= len(PRACTICE_DRILLS):
+        current_drill_index = 0
+        
+    target_text = practice_ui[0] 
+    practice_input_text = practice_ui[3]
+    
+    target_text.text = PRACTICE_DRILLS[current_drill_index]
+    
+    typed_word = ''
+    practice_input_text.text = ''
+    practice_input_text.color = color.white
+    
+    practice_input_locked = False 
+    
+    current_drill_index += 1
+
+def go_to_main_menu():
+    '''Sab reset karke main menu dikhata hai.'''
+    global score, level, words_typed, typed_word, recent_words, next_spawn_time, game_mode, practice_input_locked, current_difficulty
+    
+    application.paused = True
+    game_mode = 'menu'
+    
+    for label in falling_words:
+        destroy(label)
+    falling_words.clear()
+    
+    for item in game_over_ui:
+        destroy(item)
+    game_over_ui.clear()
+    
+    for item in practice_ui:
+        destroy(item)
+    practice_ui.clear()
+    
+    for item in upgrade_ui:
+        destroy(item)
+    upgrade_ui.clear()
+
+    score = 0
+    level = 1
+    words_typed = 0
+    typed_word = ''
+    recent_words.clear()
+    next_spawn_time = 0 
+    practice_input_locked = False
+    current_difficulty = '' 
+    
+    score_text.enabled = True
+    level_text.enabled = True
+    typed_text.enabled = True
+    
+    wpm_text.enabled = False
+    accuracy_text.enabled = False
+    
+    score_text.text = f'Score: {score}'
+    level_text.text = f'Level: {level}'
+    typed_text.text = ''
+    
+    create_main_menu()
+
+def reset_game_state():
+    '''Game ke stats reset karta hai (upgrade ke liye).'''
+    global score, level, words_typed, typed_word, recent_words, next_spawn_time
+    global start_time, total_key_presses, total_mistakes
+    
+    for label in falling_words:
+        destroy(label)
+    falling_words.clear()
+    
+    score = 0
+    level = 1
+    words_typed = 0
+    typed_word = ''
+    recent_words.clear()
+    next_spawn_time = 0 
+    
+    start_time = time.time()
+    total_key_presses = 0
+    total_mistakes = 0
+    wpm_text.text = 'WPM: 0'
+    accuracy_text.text = 'Acc: 100%'
+    
+    score_text.text = f'Score: {score}'
+    level_text.text = f'Level: {level}'
+    typed_text.text = ''
+
+def prompt_upgrade(new_difficulty):
+    '''Level 10 par upgrade ka prompt dikhata hai.'''
+    global upgrade_ui
+    application.paused = True
+
+    message = Text(f"Aap Level 10 pahunch gaye!\nKya aap {new_difficulty.capitalize()} par upgrade karna chahte hain?",
+                   scale=2, position=(0, 0.2), origin=(0,0), color=color.cyan, background=True)
+    
+    yes_btn = Button(text='Haan, Upgrade Karo!', scale=(0.35, 0.1), position=(0, -0.1), color=color.green,
+                      highlight_color=color.green.tint(0.2), click_sound=button_click_sound)
+    no_btn = Button(text='Nahi, Yahi Theek Hai', scale=(0.35, 0.1), position=(0, -0.25), color=color.red,
+                     highlight_color=color.red.tint(0.2), click_sound=button_click_sound)
+
+    message.ignore_paused = True
+    yes_btn.ignore_paused = True
+    no_btn.ignore_paused = True
+
+    def upgrade_now():
+        for item in upgrade_ui:
+            destroy(item)
+        upgrade_ui.clear()
+        
+        reset_game_state() 
+        start_game(new_difficulty) 
+
+    def stay_here():
+        for item in upgrade_ui:
+            destroy(item)
+        upgrade_ui.clear()
+        application.paused = False 
+
+    yes_btn.on_click = upgrade_now
+    no_btn.on_click = stay_here
+
+    upgrade_ui.extend([message, yes_btn, no_btn])
+
+# --- Core Game Functions ---
+
+def spawn_word():
+    available_words = [w for w in word_bank if w not in recent_words]
+    if not available_words:
+        recent_words.clear()
+        available_words = word_bank.copy()
+
+    word = choice(available_words)
+    recent_words.append(word)
+    if len(recent_words) > max_recent:
+        recent_words.pop(0)
+
+    label = Text(text=word, position=(uniform(-0.7, 0.7), 0.5), scale=2, color=color.orange)
+    label.word = word
+    falling_words.append(label)
+
+# --- YAHAN BADLAV KIYA HAI ---
+def update():
+    global typed_word, score, level, words_typed, next_spawn_time
+
+    if application.paused:
+        return
+
+    # Game mode logic
+    if game_mode == 'game':
+        for label in falling_words:
+            label.y -= (base_speed + level * 0.03) * time.dt
+            if label.y < -0.5:
+                trigger_game_over()
+                return
+
+        for label in falling_words.copy(): 
+            if typed_word == label.word:
+                word_complete_sound.play()
+                label.fade_out(duration=0.1) 
+                
+                score += 1
+                words_typed += 1
+                score_text.text = f'Score: {score}'
+                falling_words.remove(label)
+                typed_word = ''
+                typed_text.text = ''
+
+                if words_typed % words_per_level == 0:
+                    level += 1
+                    level_text.text = f'Level: {level}'
+
+                    if level == 10:
+                        if current_difficulty == 'beginner':
+                            prompt_upgrade('intermediate')
+                        elif current_difficulty == 'intermediate':
+                            prompt_upgrade('experienced')
+
+        if time.time() >= next_spawn_time and len(falling_words) < max_active_words:
+            spawn_word()
+            next_spawn_time = time.time() + spawn_interval 
+
+    # WPM aur Accuracy Calculation (Sirf 'game' mode ke liye)
+    if game_mode == 'game':
+        elapsed_time = time.time() - start_time
+        
+        if elapsed_time > 1:
+            gross_wpm = (total_key_presses / 5) / (elapsed_time / 60)
+            wpm_text.text = f'WPM: {gross_wpm:.0f}'
+            
+            if total_key_presses > 0:
+                accuracy = ((total_key_presses - total_mistakes) / total_key_presses) * 100
+                accuracy_text.text = f'Acc: {accuracy:.0f}%'
+            else:
+                accuracy_text.text = 'Acc: 100%'
+# --- BADLAV KHATAM ---
+
+
+# --- YAHAN BADLAV KIYA HAI ---
+def input(key):
+    global typed_word, game_mode, practice_input_locked, total_key_presses, total_mistakes
+    
+    if game_mode == 'game':
+        if application.paused: 
+            return
+
+        # WPM/Acc ke liye key presses count karo
+        if key == 'backspace':
+            typed_word = typed_word[:-1]
+            total_key_presses += 1 
+        elif key == 'enter':
+            typed_word = ''
+        elif len(key) == 1:
+            total_key_presses += 1 
+            typed_word += key
+            key_press_sound.play() 
+        
+        typed_text.text = typed_word
+
+        found_match = False
+        for label in falling_words:
+            if label.word.startswith(typed_word) and typed_word != '':
+                label.color = color.yellow
+                found_match = True
+            else:
+                label.color = color.orange
+        
+        if not found_match and typed_word != '':
+            typed_text.color = color.red
+            if len(key) == 1: 
+                 total_mistakes += 1
+        else:
+            typed_text.color = color.white
+            
+    elif game_mode == 'practice':
+        # Practice mode mein WPM/Acc tracking nahi hai
+        if practice_input_locked:
+            return
+
+        target_text_element = practice_ui[0]
+        practice_input_text_element = practice_ui[3]
+        target = target_text_element.text
+        
+        key_pressed = False 
+        
+        if key == 'backspace':
+            typed_word = typed_word[:-1]
+            key_pressed = True
+        elif key == 'enter':
+            if typed_word != target:
+                typed_word = ''
+                practice_input_text_element.color = color.white
+            key_pressed = True
+        elif key == 'space': 
+            typed_word += ' '
+            key_pressed = True
+        elif len(key) == 1:
+            typed_word += key
+            key_pressed = True
+        
+        if key_pressed:
+            key_press_sound.play() 
+            practice_input_text_element.text = typed_word
+
+            if typed_word == target:
+                practice_input_text_element.color = color.green
+                word_complete_sound.play() 
+                practice_input_locked = True
+                invoke(show_next_drill, delay=0.5)
+            elif not target.startswith(typed_word):
+                practice_input_text_element.color = color.red
+            else:
+                practice_input_text_element.color = color.white
+# --- BADLAV KHATAM ---
+
+def trigger_game_over():
+    global game_mode
+    game_mode = 'menu' 
+    application.paused = True
+    
+    game_over_sound.play()
+    camera.shake(duration=0.5, magnitude=1.5) 
+    
+    for label in falling_words:
+        destroy(label)
+    falling_words.clear()
+
+    game_over_text = Text(text='💥 Game Over!', scale=3, position=(0, 0.1), origin=(0,0), color=color.red)
+    
+    restart_button = Button(text='Main Menu', scale=(0.3, 0.1), position=(0, -0.2), color=color.azure,
+                             highlight_color=color.azure.tint(0.2), click_sound=button_click_sound) 
+
+    game_over_text.ignore_paused = True
+    restart_button.ignore_paused = True
+
+    restart_button.on_click = go_to_main_menu 
+    game_over_ui.extend([game_over_text, restart_button])
+
+# Show the main menu to start the game
+create_main_menu()
+
+app.run()
